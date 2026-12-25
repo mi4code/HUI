@@ -8,7 +8,7 @@
 
 #if defined(_WIN32)
 	#include <windows.h>
-	int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int) {
+	int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int) {
 		return CefExecuteProcess(CefMainArgs(hInstance), nullptr, nullptr);
 	}
 #else

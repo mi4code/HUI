@@ -73,6 +73,7 @@ if not "%ARGS%" == "%ARGS: --deploy =%" (
 	
 	:: just copy libHUI.dll so it works the same as other scripts
 	copy .\_build_cache_cef_build\bin\Release\libHUI.dll .
+	copy .\_build_cache_cef_build\bin\Release\hui_cef_helper.exe .
 
 )
 

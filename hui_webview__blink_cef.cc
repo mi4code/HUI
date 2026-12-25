@@ -12,10 +12,9 @@
 #include <fstream>
 #include <vector>
 #include <string>
-#include <string_view>
 #include <list>
 #include <sstream>
-#include <algorithm>
+#include <filesystem>
 
 #if defined(_WIN32)
   #include <windows.h>
@@ -24,6 +23,7 @@
   #include <cstdio>
   #include <cstdlib>
   #include <cstring>
+  #include <dlfcn.h>
 #endif
 
 #include "include/cef_command_line.h"
@@ -175,10 +175,6 @@ class App_cef : public CefApp, public CefBrowserProcessHandler, public CefRender
 	
 	void OnContextInitialized() override {}
 	
-	void OnBeforeChildProcessLaunch(CefRefPtr<CefCommandLine> command_line) override {
-		command_line->AppendSwitch("hui-is-cef-subprocess");
-	}
-	
 	void OnBeforeCommandLineProcessing(const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override { // run in single process - workaround for call_native (wont work without that because vector is appended and read in different processes causing it to not work) + may help when built as dll
         command_line->AppendSwitch("single-process");  // enable single-process mode
         command_line->AppendSwitch("no-sandbox");  // disable sandbox
@@ -202,6 +198,7 @@ public:
 
 
 uint8_t cef_webviews = 0; 
+bool cef_initialized = false;
 
 // variables for call_js
 bool ret = true;
@@ -239,18 +236,10 @@ bool rr = false;
 		}
 	#endif
 	
-	__attribute__((constructor)) static void cef_linux_run_subprocess() {
-		char** end = cef_linux_argv + cef_linux_argc;
-		if (std::find(cef_linux_argv, end, std::string_view("--hui-is-cef-subprocess")) == end) return; // not one of cef children
-		const int code = CefExecuteProcess(CefMainArgs(cef_linux_argc, cef_linux_argv), new App_cef(), nullptr);
-		if (code >= 0) _exit(code);
-	}
-
 #endif
 
 int cef_init(){
 
-	int exit_code;
   
   /*#if defined(ARCH_CPU_32_BITS) // TODO (if nessesary or if it can save RAM)
 	// Run the main thread on 32-bit Windows using a fiber with the preferred 4MiB stack size. This function must be called at the top of the executable entry point function (`main()` or `wWinMain()`). It is used in combination with the initial stack size of 0.5MiB configured via the `/STACK:0x80000` linker flag on executable targets. This saves significant memory on threads (like those in the Windows thread pool, and others) whose stack size can only be controlled via the linker flag.
@@ -268,7 +257,7 @@ int cef_init(){
 		HINSTANCE hInstance = GetModuleHandle(NULL);
 		CefMainArgs main_args(hInstance);
 	#else
-        CefMainArgs main_args(cef_linux_argc, cef_linux_argv); // real argv, so that cef recognises its subprocesses
+        CefMainArgs main_args(cef_linux_argc, cef_linux_argv); // the real argv, so that switches given to the host application reach cef
 	#endif
 	
 	CefSettings settings;
@@ -279,18 +268,45 @@ int cef_init(){
 	settings.no_sandbox = true;
   //#endif
 	
+	// find cef helper binary and set it as cef subprocess (fixes cases when binary that loaded libHUI doesnt run cef code at start or without added arguments ie. python module)
+	std::error_code ec;
+	std::filesystem::path helper_bin;
+	#if defined(_WIN32)
+		wchar_t win_self_path[MAX_PATH] = {0};
+		HMODULE win_self = nullptr;
+		GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&cef_init), &win_self);
+		if (win_self and GetModuleFileNameW(win_self, win_self_path, MAX_PATH)) helper_bin = win_self_path;
+	#else
+		Dl_info linux_self = {};
+		if (dladdr(reinterpret_cast<void*>(&cef_init), &linux_self) and linux_self.dli_fname) helper_bin = linux_self.dli_fname;
+	#endif
+	if (!helper_bin.empty()) {
+		helper_bin = std::filesystem::canonical(helper_bin, ec);
+		if (!ec) {
+			#if defined(_WIN32)
+				helper_bin = helper_bin.parent_path() / L"hui_cef_helper.exe";
+			#else
+				helper_bin = helper_bin.parent_path() / "hui_cef_helper";
+			#endif
+			if (!std::filesystem::exists(helper_bin, ec)) helper_bin.clear();
+		}
+		else helper_bin.clear();
+	}
+	if (helper_bin.empty()) {
+		HUI_DEBUG_PRINT ("error: cef helper binary (hui_cef_helper) not found next to libHUI");
+		return 0;
+	}
+	#if defined(_WIN32)
+		CefString(&settings.browser_subprocess_path) = helper_bin.wstring();
+	#else
+		CefString(&settings.browser_subprocess_path) = helper_bin.string();
+	#endif
+	
 	CefRefPtr<App_cef> app = new App_cef();  // TODO: shouldnt be global?
 	
-	exit_code = CefExecuteProcess(main_args, app, nullptr);
-    if (exit_code >= 0) {
-		#if defined(_WIN32)
-			return exit_code;
-        #else
-			_exit(exit_code); // this is a cef subprocess; cef_init() runs from the WebView constructor, so terminate instead of returning
-        #endif
-}
 	
 	CefInitialize(main_args, settings, app, nullptr);
+	cef_initialized = true;
 	
 	// now, we can create windows
 
@@ -310,6 +326,7 @@ WebView::WebView () {
 	
 	if (cef_webviews == 0) cef_init();
 	cef_webviews++;
+	if (!cef_initialized) return; // cef init failed (helper missing)
 	
     CefRefPtr<Client_cef> client = new Client_cef();
     CefBrowserSettings browser_settings;
@@ -330,11 +347,12 @@ WebView::WebView () {
 WebView::~WebView () {
 	call_js("window.close();"); // TODO: do the close properly with CEF API
 	cef_webviews--;
-	if (cef_webviews == 0) CefShutdown(); 
+	if (cef_webviews == 0 and cef_initialized) CefShutdown(); 
 }
 
 
 void WebView::load_file (std::string file){
+	if (!impl->browser_view) return;
 
 	CefRefPtr<CefBrowser> browser = impl->browser_view->GetBrowser();
 	if (browser) {
@@ -346,6 +364,7 @@ void WebView::load_file (std::string file){
 }
 
 void WebView::load_uri (std::string uri){
+	if (!impl->browser_view) return;
 
 	CefRefPtr<CefBrowser> browser = impl->browser_view->GetBrowser();
 	if (browser) {
@@ -356,6 +375,7 @@ void WebView::load_uri (std::string uri){
 }
 
 void WebView::load_str (std::string str){
+	if (!impl->browser_view) return;
 
 	CefRefPtr<CefBrowser> browser = impl->browser_view->GetBrowser();
 	if (browser) {
@@ -488,6 +508,7 @@ std::string WebView::window_type (){
 }
 
 void* WebView::window_handle (){
+	if (!impl->browser) return nullptr;
 	#if defined(_WIN32)
 		return impl->browser->GetHost()->GetWindowHandle();
 		//return window->GetWindowHandle(); // Windows HWND = PVOID = void* = pointer (https://learn.microsoft.com/en-us/windows/win32/winprog/windows-data-types)
@@ -499,6 +520,7 @@ void* WebView::window_handle (){
 
  
 void WebView::handle_forever (){
+	if (!cef_initialized) return;
 	//CefRunMessageLoop(); // run blocking CEF message loop (we cant use it due to the way we handle js api)
 	while(1){ 
 		handle_once(); 
@@ -508,6 +530,7 @@ void WebView::handle_forever (){
 }
 
 void WebView::handle_once (){
+	if (!cef_initialized) return;
 	CefDoMessageLoopWork();
 	
 	// run all callbacks that were requested to be run from js
@@ -537,7 +560,7 @@ void/*std:thread*/ WebView::handle_threaded (){
 }
 
 void WebView::exit() {
-	CefShutdown();
+	if (cef_initialized) CefShutdown();
 }
 
 

@@ -73,10 +73,12 @@ if [[ " $@ " =~ " --deploy " ]]; then
        cp -rf ./_build_cache_cef_binary/Resources/* .
        cp -f ./_build_cache_cef_build/bin/libHUI.so .
        cp -f ./_build_cache_cef_build/bin/cef_shim_linux.so .
+       cp -f ./_build_cache_cef_build/bin/hui_cef_helper .
 else
        # just copy libHUI.so so it works the same as other scripts
        cp -f ./_build_cache_cef_build/bin/libHUI.so .
        cp -f ./_build_cache_cef_build/bin/cef_shim_linux.so .
+       cp -f ./_build_cache_cef_build/bin/hui_cef_helper .
 fi
 
 # delete builded files

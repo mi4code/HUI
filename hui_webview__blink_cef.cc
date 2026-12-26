@@ -18,6 +18,7 @@
 
 #if defined(_WIN32)
   #include <windows.h>
+  #include <VersionHelpers.h>
 #else
   #include <unistd.h>
   #include <cstdio>
@@ -180,6 +181,10 @@ class App_cef : public CefApp, public CefBrowserProcessHandler, public CefRender
         command_line->AppendSwitch("no-sandbox");  // disable sandbox
 		#if defined(_WIN32)
 			command_line->AppendSwitch( std::string()+"cache-path=.\\cache_"+ std::to_string(reinterpret_cast<uintptr_t>(GetModuleHandle(NULL))) ); // TODO: ensure this really works OR better use system temporary dir (this may be potentionally cause of "Opening in existing browser session." <https://cef-builds.spotifycdn.com/docs/130.1/classCefBrowserProcessHandler.html#a052a91639483467c0b546d57a05c2f06>)
+			if (!IsWindows10OrGreater()) {
+    			command_line->AppendSwitch("disable-gpu-compositing");
+				HUI_DEBUG_PRINT ("warning: host binary is missing manifest, GPU acceleration will be disabled to avoid crashing");
+  			}
 		#else
 			command_line->AppendSwitch( std::string()+"cache-path=./cache_"+ std::to_string(static_cast<uintptr_t>(getpid())) ); // unique per process, same intent as the hinstance trick on windows
         #endif

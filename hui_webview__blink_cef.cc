@@ -433,6 +433,11 @@ void WebView::hui_tweaks (){
 
 
 std::string WebView::call_js (std::string code, bool return_data){
+    if (!impl->browser_view or !impl->browser or !impl->browser->GetMainFrame()) {
+		HUI_DEBUG_PRINT ("error: call_js on invalid/closed window");
+		return "#"; 
+	}
+	
     if (return_data){ // expects the code to be one expresion // TODO: check/remove this limitation
 	
 		//CEF_REQUIRE_UI_THREAD();
